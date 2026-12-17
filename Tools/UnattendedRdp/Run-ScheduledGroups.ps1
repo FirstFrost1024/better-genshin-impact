@@ -80,9 +80,20 @@ function Sync-GroupName($Group) {
     $newName = $Group.File.BaseName
     if ($Group.Name -ceq $newName) { return }
 
+    if ($Group.Name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+        throw "配置组内部名称无效：$($Group.Name)"
+    }
     $oldFile = Join-Path $groupDirectory ($Group.Name + '.json')
-    if (Test-Path -LiteralPath $oldFile) {
-        throw "旧名称文件也存在，请核对重复配置组：$oldFile"
+    $hasDuplicate = $oldFile -ine $Group.File.FullName -and (Test-Path -LiteralPath $oldFile -PathType Leaf)
+    if ($hasDuplicate) {
+        # BGI 保存尚未同步内部名称的配置组时可能重建旧文件。列表索引可不同，其他内容必须完全一致。
+        $current = $Group.Raw | ConvertFrom-Json
+        $previous = [IO.File]::ReadAllText($oldFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $current.index = 0
+        $previous.index = 0
+        if (($current | ConvertTo-Json -Depth 100 -Compress) -cne ($previous | ConvertTo-Json -Depth 100 -Compress)) {
+            throw "旧名称文件包含不同配置，请核对重复配置组：$oldFile"
+        }
     }
 
     # 仅修改顶层名称字段，保留其他 JSON 数据与格式。
@@ -99,6 +110,11 @@ function Sync-GroupName($Group) {
     $backup = Join-Path $backupDirectory ($Group.File.Name + '.' + $suffix + '.bak')
     try {
         [IO.File]::WriteAllText($temp, $updated, $utf8)
+        if ($hasDuplicate) {
+            $duplicateBackup = Join-Path $backupDirectory ([IO.Path]::GetFileName($oldFile) + '.' + $suffix + '.duplicate.bak')
+            [IO.File]::Move($oldFile, $duplicateBackup)
+            Write-RunLog "已备份内容重复的旧名称配置组：$duplicateBackup"
+        }
         [IO.File]::Replace($temp, $Group.File.FullName, $backup)
         $Group.Name = $newName
         Write-RunLog "已同步配置组内部名称：$newName"

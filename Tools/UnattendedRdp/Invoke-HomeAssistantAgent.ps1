@@ -24,7 +24,9 @@ while ($true) {
         if ($state.status -in 'claimed','waiting_session','waiting_game','running') {
             $live = if ($state.pid -gt 0) { Get-CimInstance Win32_Process -Filter "ProcessId=$($state.pid)" } else { $null }
             if (-not $live -or $live.CommandLine -notmatch [regex]::Escape($state.run_id) -or $live.CommandLine -notmatch 'Invoke-RdpSchedule\.ps1') {
-                $state.status = if ($process -and $process.HasExited -and $process.ExitCode -eq 0) { 'completed' } else { 'failed' }
+                $exitCode = if ($process -and $process.HasExited) { [string]$process.ExitCode } else { 'unknown' }
+                $state.status = if ($exitCode -eq '0') { 'completed' } else { 'failed' }
+                Write-AgentLog "批次 $($state.run_id) 控制器已结束，退出码 $exitCode，状态 $($state.status)。"
                 Save-AgentState $state
             } else {
                 $progressPath = Join-Path $PSScriptRoot ('progress-' + $state.run_id + '.json')
@@ -55,10 +57,13 @@ while ($true) {
                 $state.status='failed';Save-AgentState $state
             } else {
                 $script = Join-Path $PSScriptRoot 'Invoke-RdpSchedule.ps1'
-                $group = if ($job.batch -eq 'Group') { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$job.group)) } else { '-' }
+                # PowerShell 5.1 的 -File 参数解析将独立的 "-" 当作参数标记，而非字符串值。
+                # 对非 Group 批次也传入安全的 Base64 占位符，避免控制器尚未启动就退出。
+                $group = if ($job.batch -eq 'Group') { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$job.group)) } else { 'LQ==' }
                 $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $script + '" -Batch ' + $job.batch + ' -RunId ' + $job.run_id + ' -GroupEncoded "' + $group + '" -BetterGiRoot "' + $BetterGiRoot + '" -ConsoleUser "' + $ConsoleUser + '" -WorkerUser "' + $WorkerUser + '"'
                 $process = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $args -WindowStyle Hidden -PassThru
                 $state.pid=$process.Id;$state.status='waiting_session';Save-AgentState $state
+                Write-AgentLog "已领取 $($job.batch) 批次 $($state.run_id)，启动控制器 PID $($state.pid)。"
             }
         }
     }

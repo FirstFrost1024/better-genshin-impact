@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-param([Parameter(Mandatory)][ValidateSet('ConnectOnly','Morning','Evening','Test','Group')][string]$Batch,[switch]$Preview,[switch]$ResumeExisting,[string]$RunId,[string]$GroupEncoded='-',[string]$BetterGiRoot = 'C:\Program Files\BetterGI',[string]$ConsoleUser = 'jerry',[string]$WorkerUser = 'BGI')
+param([Parameter(Mandatory)][ValidateSet('ConnectOnly','Morning','Evening','Test','Group')][string]$Batch,[switch]$Preview,[switch]$ResumeExisting,[string]$RunId,[string]$GroupEncoded='LQ==',[string]$BetterGiRoot = 'C:\Program Files\BetterGI',[string]$ConsoleUser = 'jerry',[string]$WorkerUser = 'BGI')
 $ErrorActionPreference='Stop'
 $root = [IO.Path]::GetFullPath($BetterGiRoot)
 $prefix=switch($Batch){
@@ -99,6 +99,8 @@ if($Preview){
 # 整体调度串行化，保证早晚任务不会争抢挂机会话。
 $mutex=New-Object Threading.Mutex($false,'Global\BetterGI-RdpController')
 $locked=$false
+# 非指定组任务无需组名，但传给工作任务的 PowerShell -File 参数必须为安全的非空 Base64 值。
+if ($Batch -ne 'Group') { $GroupEncoded = 'LQ==' }
 $managedRun = [bool]$RunId
 if (-not $RunId) { $RunId=[guid]::NewGuid().ToString() }
 if ($RunId -notmatch '^[0-9a-f-]{36}$' -or [guid]::Parse($RunId).ToString() -ne $RunId) { throw '运行 ID 无效' }
