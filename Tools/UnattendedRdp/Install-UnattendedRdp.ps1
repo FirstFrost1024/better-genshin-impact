@@ -7,6 +7,7 @@ param(
     [datetime]$TestAt = [datetime]::MinValue,
     [switch]$EnableBgiShadowControl,
     [switch]$StartSessionNow,
+    [switch]$UseHomeAssistantScheduler,
     [switch]$Apply
 )
 
@@ -16,7 +17,7 @@ $installDir = Join-Path $env:ProgramData 'BetterGI-RdpScheduler'
 $logDir = Join-Path $BetterGiRoot 'User\ScheduledGroups'
 $scriptNames = @(
     'Invoke-RdpSchedule.ps1', 'Open-BgiSession.ps1', 'QqBatchNotification.ps1',
-    'Run-ScheduledGroups.ps1', 'Get-PickStatistics.ps1', 'Restore-AutologonAccount.cmd',
+    'Run-ScheduledGroups.ps1', 'Get-PickStatistics.ps1', 'HomeAssistantCompletion.ps1', 'Configure-HomeAssistant.ps1', 'Invoke-HomeAssistantAgent.ps1', 'BgiSessions.ps1', 'Test-BgiShutdownReady.ps1', 'Restore-AutologonAccount.cmd',
     '复现提示词.md', 'README.md'
 )
 $console = Get-LocalUser -Name $ConsoleUser
@@ -72,6 +73,7 @@ if (-not $autologonReady) { throw '请先使用 Autologon 配置控制台用户�
 if ($EnableBgiShadowControl -and -not (Test-Path -LiteralPath $workerHive)) {
     throw '请先登录 BGI 账户，使该用户注册表已加载，再启用仅 BGI 用户的影子控制设置。'
 }
+if ($UseHomeAssistantScheduler -and -not (Test-Path -LiteralPath (Join-Path $installDir 'home-assistant.local.json'))) { throw '请先配置 HA 连接。' }
 $active = @(Get-ScheduledTask -TaskName 'BetterGI-*' -ErrorAction SilentlyContinue |
     Where-Object { $_.State -in 'Running','Queued' -and $_.TaskName -ne 'BetterGI-RDP-Connect' })
 if ($active.Count) { throw ('请等待现有 BGI 定时任务完成：' + (($active | ForEach-Object TaskName) -join '、')) }
@@ -156,7 +158,7 @@ function Install-Task {
         }
         if ($existing.State -in 'Running','Queued') { throw "任务执行中：$Name" }
         # 工作任务必须只由控制器调用，若已有未知触发器，交由管理员核对。
-        if ($Name -like 'BetterGI-RDP-Worker-*' -and @($existing.Triggers).Count -ne 0) { throw "工作任务存在非预期触发器：$Name" }
+        if ($Name -like 'BetterGI-RDP-Worker-*' -and @($existing.Triggers | Where-Object { $_ }).Count -ne 0) { throw "工作任务存在非预期触发器：$Name" }
         Set-ScheduledTask @parameters | Out-Null
     } else {
         $parameters.Description = $Description
@@ -168,8 +170,8 @@ function Install-Task {
 $connectAction = New-ScheduledTaskAction -Execute $mstsc -Argument '/v:127.0.0.2 /w:1920 /h:1080'
 Install-Task 'BetterGI-RDP-Connect' $connectAction $consolePrincipal $normalSettings $null '从控制台通过保存的 Windows 凭据连接 BGI 用户。'
 
-foreach ($batch in 'Morning','Evening','Test') {
-    $args = $baseArgs + '"' + $workerScript + '" -Batch ' + $batch + ' -RequireBgiSession -ExpectedSessionId $(Arg0) -BetterGiRoot "' + $BetterGiRoot + '" -WorkerUser "' + $WorkerUser + '"'
+foreach ($batch in 'Morning','Evening','Test','Group') {
+    $args = $baseArgs + '"' + $workerScript + '" -Batch ' + $batch + ' -RequireBgiSession -ExpectedSessionId $(Arg0) -RunId "$(Arg1)" -GroupEncoded "$(Arg2)" -BetterGiRoot "' + $BetterGiRoot + '" -WorkerUser "' + $WorkerUser + '"'
     $action = New-ScheduledTaskAction -Execute $psExe -Argument $args -WorkingDirectory $BetterGiRoot
     Install-Task "BetterGI-RDP-Worker-$batch" $action $workerPrincipal $normalSettings $null '在指定 BGI 交互会话执行配置组。'
 }
@@ -188,6 +190,18 @@ foreach ($plan in @(@{Name='BetterGI-每日早进行';Batch='Morning';Time='04:1
 $trigger = if ($TestAt -ne [datetime]::MinValue) { New-ScheduledTaskTrigger -Once -At $TestAt } else { $null }
 $action = New-ScheduledTaskAction -Execute $psExe -Argument ($baseArgs + '"' + $entryScript + '" -Batch Test' + $accountArgs) -WorkingDirectory $installDir
 Install-Task 'BetterGI-一次测试-便携轴承' $action $systemPrincipal $testSettings $trigger '一次性运行便携轴承配置组。'
+if ($UseHomeAssistantScheduler) {
+    $agentScript = Join-Path $installDir 'Invoke-HomeAssistantAgent.ps1'
+    $action = New-ScheduledTaskAction -Execute $psExe -Argument ($baseArgs + '"' + $agentScript + '"' + $accountArgs) -WorkingDirectory $installDir
+    $agentSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Install-Task 'BetterGI-HA-Agent' $action $systemPrincipal $agentSettings $boot '轮询 HA 的受限任务队列。'
+    foreach ($name in 'BetterGI-每日早进行','BetterGI-每日晚进行','BetterGI-一次测试-便携轴承') { Disable-ScheduledTask -TaskName $name | Out-Null }
+    Start-ScheduledTask -TaskName 'BetterGI-HA-Agent'
+} else {
+    if (Get-ScheduledTask -TaskName 'BetterGI-HA-Agent' -ErrorAction SilentlyContinue) {
+        Disable-ScheduledTask -TaskName 'BetterGI-HA-Agent' | Out-Null
+    }
+}
 
 if ($EnableBgiShadowControl) {
     # 仅修改挂机用户的已加载注册表配置，避免影响其他用户的影子会话规则。

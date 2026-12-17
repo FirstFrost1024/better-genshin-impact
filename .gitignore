@@ -60,3 +60,9 @@ __pycache__/
 
 # Claude
 .claude/*
+
+# Local unattended scheduler credentials and state
+**/home-assistant.local.json
+**/ha-agent-state.json
+**/result-*.json
+**/progress-*.json

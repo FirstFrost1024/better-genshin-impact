@@ -81,13 +81,16 @@ function New-PickNotificationLines {
         [int]$BgiProcessId,
         [hashtable]$StartedGroups,
         [hashtable]$FinishedGroups,
-        [datetime]$EndAt
+        [datetime]$EndAt,
+        [ref]$Statistics
     )
+    if ($Statistics) { $Statistics.Value = $null }
     if ($BgiProcessId -le 0 -or $StartedGroups.Count -eq 0) {
         return '材料拾取：本次未记录配置组启动，暂无统计。'
     }
     try {
         $stats = Get-BgiPickStatistics -BgiProcessId $BgiProcessId -LogDirectory (Join-Path $root 'log') -CatalogPath (Join-Path $root 'Assets\Model\ItemV2\item.csv') -StartedGroups $StartedGroups -FinishedGroups $FinishedGroups -EndAt $EndAt
+        if ($Statistics) { $Statistics.Value = $stats }
         $sorted = @($stats.Items.GetEnumerator() | Sort-Object @{Expression={$_.Value};Descending=$true}, Name)
         $allItems = @($sorted | ForEach-Object { "$($_.Key) ×$($_.Value)" })
         $summary = "材料拾取记录：$($stats.Total) 次，$($stats.Items.Count) 种"
@@ -109,6 +112,7 @@ function New-PickNotificationLines {
         '数量按 BGI 自动拾取日志统计。'
     }
     catch {
+        if ($Statistics) { $Statistics.Value = $null }
         Write-RunLog ('采集统计失败：' + $_.Exception.Message)
         '材料拾取：统计暂不可用，请查看运行日志。'
     }

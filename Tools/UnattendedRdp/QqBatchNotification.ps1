@@ -1,4 +1,5 @@
-﻿function Send-BatchNotification([string]$Message) {
+﻿function Send-BatchNotification([string]$Message, [ref]$Succeeded) {
+    if ($Succeeded) { $Succeeded.Value = $false }
     try {
         $configPath = Join-Path $root 'User\config.json'
         $config = ([IO.File]::ReadAllText($configPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).notificationConfig
@@ -36,6 +37,7 @@
             }
         }
         Write-RunLog "QQ 批次提醒已发送 $sent/$($targets.Count) 个目标。"
+        if ($Succeeded) { $Succeeded.Value = ($sent -eq $targets.Count) }
     }
     catch {
         # 通知失败不影响任务，日志避免输出令牌、接收 ID 或请求响应正文。

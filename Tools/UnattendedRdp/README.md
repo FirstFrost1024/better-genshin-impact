@@ -76,3 +76,36 @@
 每次更新 BetterGI 后先检查目标版本是否继续支持 `--startGroups`、配置组结构及日志格式，再根据需要恢复脚本。完整的 Agent 指令见 [复现提示词](复现提示词.md)。
 
 参考： [Microsoft Autologon](https://learn.microsoft.com/en-us/sysinternals/downloads/autologon)、[任务计划程序 RunEx](https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-runex)、[mstsc 影子会话](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/mstsc)。
+
+## Home Assistant 统一调度和完成联动
+
+配套 HA 仓库 [FirstFrost1024/HomeAssistant / power-manage](https://github.com/FirstFrost1024/HomeAssistant/tree/power-manage) 中的 `docs/BGI_POWER.md` 提供 HA 面板及通信约定。原 Windows 计划默认仍可运行，只有显式迁移后由 HA 接管。
+
+### 安装与凭据
+
+在无任何 BGI 批次运行或等待时，先从控制台用户的管理员 PowerShell 执行以下命令。HA 端必须先加载 `bgi_power` 集成。
+
+```powershell
+.\Tools\UnattendedRdp\Install-UnattendedRdp.ps1 -Apply
+.\Tools\UnattendedRdp\Configure-HomeAssistant.ps1 -Url https://<HA地址>
+```
+
+配置脚本隐藏输入专用 HA 管理员长期访问令牌，使用 Windows DPAPI LocalMachine 加密，配置 ACL 限 SYSTEM 和管理员。仅在可信隔离局域网使用 HTTP 时显式指定 `-AllowHttp`。不得把 `home-assistant.local.json`、令牌或密码提交到仓库。默认模拟模式，不执行 HA 下发的实际游戏任务或收尾动作。
+
+隔离模拟验收通过、用户确认真实测试时间后，再运行相同配置命令加 `-EnableActions`。随后迁移统一调度（先确保无现有任务运行）：
+
+```powershell
+.\Tools\UnattendedRdp\Install-UnattendedRdp.ps1 -Apply -UseHomeAssistantScheduler
+```
+
+这将停用原每日早、晚和一次测试触发器，保留 `BetterGI-RDP-SessionInit` 与专用连接任务，安装 `BetterGI-RDP-Worker-Group` 和 SYSTEM 的 `BetterGI-HA-Agent`。Agent 每 5 秒同步本地配置组和当前状态、领取 HA 队列任务，保存领取 ID 后启动 `Invoke-RdpSchedule.ps1`。HA 重启、网络响应丢失不会生成新的同批次 ID，Windows 启动记录不明时报告失败。先在 HA 确认配置组、状态及更新时间，再开启统一调度和所需每日计划。
+
+Agent 管理模式中升级脚本，先在 HA 关闭统一调度，等待已领取工作结束，停止空闲 Agent 再重新安装。回退时停止并禁用空闲 `BetterGI-HA-Agent`，运行 `Install-UnattendedRdp.ps1 -Apply` 并检查恢复早晚触发器。开机初始化任务始终保留。
+
+### 批次反馈和收尾
+
+控制器用一个 UUID 关联工作任务、进度文件和结果文件。工作任务正常确认全部组、采集材料、写日志及 QQ 结束通知、退出程序后，控制器读取本次结果，再检查本机任务与 HA 队列。只有正常完成且材料统计、QQ 结束通知成功才允许收尾。组阶段及脚本启动进度通过 HA Agent 同步。HA 面板两独立开关分别决定是否注销本次 BGI RDP 会话与请求已有 Windows 正常关机。
+
+注销前使用记录的 WTS Session ID 和账户再次校验，先停止专用于 BGI 的连接任务，仅注销当前 BGI 会话。其他 Windows 用户保留；其他登录会话（包括 jerry 自动登录的控制台和断开的会话）会阻止自动关机。HA 在实际关机判定前还通过既有 SSH 通道调用固定只读 `Test-BgiShutdownReady.ps1`。会话身份、任务队列、网络接口或开关状态检查失败时停止后续操作，使用现有日志、QQ 提醒。若许可动作已执行后网络断开，结果可能未知，禁止自动重试注销或关机。
+
+实机测试前须确认测试时间，模拟模式、Windows PowerShell 语法检查及只读 WTS/SSH 检查可以先执行。当前用户环境采用 BGI 固定账号，HA 最终关机检查也只认可此账号。运行数据 `ha-agent-state.json`、`progress-*.json`、`result-*.json`、控制器日志等保存在部署目录，不提交 Git。

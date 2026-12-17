@@ -1,11 +1,13 @@
 ﻿#requires -Version 5.1
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Morning', 'Evening', 'Test')]
+    [ValidateSet('Morning', 'Evening', 'Test', 'Group')]
     [string]$Batch,
     [switch]$Preview,
     [switch]$RequireBgiSession,
     [int]$ExpectedSessionId,
+    [string]$RunId,
+    [string]$GroupEncoded,
     [string]$BetterGiRoot = 'C:\Program Files\BetterGI',
     [string]$WorkerUser = 'BGI'
 )
@@ -14,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($BetterGiRoot)
 $exe = Join-Path $root 'BetterGI.exe'
 $groupDirectory = Join-Path $root 'User\ScriptGroup'
-$prefix = switch ($Batch) { 'Morning' { '每日早进行' }; 'Evening' { '每日晚进行' }; 'Test' { '便携轴承测试' } }
+$prefix = switch ($Batch) { 'Morning' { '每日早进行' }; 'Evening' { '每日晚进行' }; 'Test' { '便携轴承测试' }; 'Group' { '指定配置组' } }
 $triggerAt = Get-Date
 $runLogDirectory = Join-Path $root 'User\ScheduledGroups'
 $runLog = Join-Path $runLogDirectory ('scheduled-{0:yyyyMMdd-HHmmss}-{1}-{2}.log' -f $triggerAt, $Batch, $PID)
@@ -24,7 +26,10 @@ $sessionId = (Get-Process -Id $PID).SessionId
 # 每次触发重新读取文件，编号优先按数字升序，未编号组沿用调度器列表顺序。
 function Get-SelectedGroups {
     $groups = foreach ($file in (Get-ChildItem -LiteralPath $groupDirectory -Filter '*.json' -File)) {
-        if ($Batch -eq 'Test') {
+        if ($Batch -eq 'Group') {
+            $selected = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($GroupEncoded))
+            if ($file.BaseName -cne $selected) { continue }
+        } elseif ($Batch -eq 'Test') {
             if ($file.BaseName -cne '便携轴承') { continue }
         } elseif (-not $file.BaseName.StartsWith($prefix, [StringComparison]::Ordinal)) {
             continue
@@ -61,6 +66,7 @@ function Format-Duration([TimeSpan]$Elapsed) {
 # 批次消息由这里发送，配置组消息仍由 BGI 原有通知器发送。
 . (Join-Path $PSScriptRoot 'QqBatchNotification.ps1')
 . (Join-Path $PSScriptRoot 'Get-PickStatistics.ps1')
+. (Join-Path $PSScriptRoot 'HomeAssistantCompletion.ps1')
 
 # BGI 日志按日期滚动，结合日志文件名解析精确事件时间。
 function Get-LogEventTime($Match, [string]$FileName) {
@@ -115,6 +121,18 @@ function Close-Bgi($Process) {
     }
 }
 
+# 仅控制器提供的 UUID 可以关联本次工作任务结果；不读取旧批次文件。
+function Save-BgiBatchResult([string]$Outcome, [datetime]$StartAt, [datetime]$EndAt, $Statistics) {
+    if ($RunId -notmatch '^[0-9a-f-]{36}$' -or [guid]::Parse($RunId).ToString() -ne $RunId) { return }
+    $resultPath = Join-Path $PSScriptRoot ('result-' + $RunId + '.json')
+    @{
+        run_id = $RunId; batch = $Batch; group = if ($Batch -eq 'Group' -and $names.Count) { $names[0] } else { '' }
+        started_at = $StartAt.ToUniversalTime().ToString('o'); ended_at = $EndAt.ToUniversalTime().ToString('o')
+        elapsed_seconds = ($EndAt - $StartAt).TotalSeconds; result = $Outcome
+        statistics = if ($Statistics) { $Statistics } else { @{} }
+    } | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $resultPath -Encoding UTF8
+}
+
 if ($Preview) {
     $groups = @(Get-SelectedGroups)
     $position = 0
@@ -160,6 +178,7 @@ try {
     if ($groups.Count -eq 0) {
         Write-RunLog "没有匹配 $prefix 的配置组，本次结束。"
         Send-BatchNotification "$prefix｜本次无匹配任务，已结束。时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+        Save-BgiBatchResult skipped $triggerAt (Get-Date) $null
         return
     }
     $batchStartAt = Get-Date
@@ -192,6 +211,7 @@ try {
     $roundProcessId = $process.Id
     $launchAt = Get-Date
     Write-RunLog "BGI 已启动（PID $($process.Id)）" $launchAt
+    Write-BgiProgress $RunId waiting_game '等待游戏任务启动'
     $orderText = $names -join ' → '
     Send-BatchNotification ("$prefix｜定时调度启动" + [Environment]::NewLine + "触发：$($triggerAt.ToString('yyyy-MM-dd HH:mm:ss'))" + [Environment]::NewLine + "启动：$($launchAt.ToString('yyyy-MM-dd HH:mm:ss'))" + [Environment]::NewLine + "顺序：$orderText")
     $deadline = $launchAt.AddHours(12)
@@ -202,6 +222,7 @@ try {
     $waitingHeader = $header + '\[INF\] \[[^\r\n]*' + $pidPattern + ' BetterGenshinImpact\.GameTask\.Common\.TaskControl\r?\n'
     $errorPattern = $header + '\[ERR\] \[[^\r\n]*' + $pidPattern + ' BetterGenshinImpact\.(?:Service\.ScriptService|GameTask\.TaskRunner)\r?\n[^\r\n]+'
     $tail = @{}
+    $lastProgressAt = [datetime]::MinValue
 
     # 0.68.0 在整个连续调度完成后记录 TaskRunner 的任务结束日志。
     while ((Get-Date) -lt $deadline -and -not $taskEndAt) {
@@ -225,6 +246,7 @@ try {
                 if ($waitingMatch.Success) {
                     $waitingMainUiAt = Get-LogEventTime $waitingMatch $file.Name
                     Write-RunLog '等待进入原神游戏主界面。' $waitingMainUiAt
+                    Write-BgiProgress $RunId waiting_game '等待进入游戏主界面'
                 }
             }
             if (-not $taskStartAt) {
@@ -232,6 +254,7 @@ try {
                 if ($eventMatch.Success) {
                     $taskStartAt = Get-LogEventTime $eventMatch $file.Name
                     Write-RunLog 'BGI 调度任务正式启动。' $taskStartAt
+                    Write-BgiProgress $RunId running '调度任务已启动'
                 }
             }
             foreach ($name in $names) {
@@ -241,6 +264,8 @@ try {
                     if ($eventMatch.Success) {
                         $started[$name] = Get-LogEventTime $eventMatch $file.Name
                         Write-RunLog "配置组开始：$name" $started[$name]
+                        $lastProgressAt = $started[$name]
+                        Write-BgiProgress $RunId running "配置组 $($started.Count)/$($names.Count)：$name"
                     }
                 }
                 if (-not $finished.ContainsKey($name)) {
@@ -249,7 +274,17 @@ try {
                         $finished[$name] = Get-LogEventTime $eventMatch $file.Name
                         $elapsed = if ($started.ContainsKey($name)) { Format-Duration ($finished[$name] - $started[$name]) } else { '未知' }
                         Write-RunLog "配置组结束：$name（耗时 $elapsed）" $finished[$name]
+                        $lastProgressAt = $finished[$name]
+                        Write-BgiProgress $RunId running "已完成 $($finished.Count)/$($names.Count) 组"
                     }
+                }
+            }
+            foreach ($event in [regex]::Matches($content, ($groupHeader + '→ 开始执行(?:JS脚本|键鼠脚本|地图追踪任务|shell): (?<task>[^\r\n]+)'))) {
+                $at = Get-LogEventTime $event $file.Name
+                if ($at -gt $lastProgressAt) {
+                    $lastProgressAt = $at
+                    $activeGroup = $names | Where-Object { $started.ContainsKey($_) -and -not $finished.ContainsKey($_) } | Select-Object -Last 1
+                    Write-BgiProgress $RunId running "配置组 $($started.Count)/$($names.Count)：$activeGroup，任务：$($event.Groups['task'].Value)"
                 }
             }
             foreach ($errorMatch in [regex]::Matches($content, $errorPattern)) {
@@ -280,14 +315,15 @@ try {
     }
 
     if (-not $taskEndAt) { throw '等待调度组结束超时，请检查 BGI 日志' }
-    # 等待 TaskRunner 退出清理，再正常退出本次启动的 BGI。
+    # 等待 TaskRunner 完成清理，再确认全批次结果。
     Start-Sleep -Seconds 3
-    Close-Bgi $process
     if ($started.Count -ne $names.Count -or $finished.Count -ne $names.Count) {
+        Close-Bgi $process
         throw "调度流程已结束，开始 $($started.Count)/$($names.Count) 组，结束 $($finished.Count)/$($names.Count) 组，请检查 BGI 日志。"
     }
     $actualOrder = @($names | Sort-Object { $started[$_] })
     if (($actualOrder -join '|') -cne ($names -join '|')) {
+        Close-Bgi $process
         throw '检测到配置组实际启动顺序与计划顺序不一致，请检查 BGI 日志。'
     }
     $startAt = if ($taskStartAt) { $taskStartAt } else { $launchAt }
@@ -297,8 +333,14 @@ try {
     $details = foreach ($name in $names) {
         "$name $($started[$name].ToString('HH:mm:ss')) → $($finished[$name].ToString('HH:mm:ss'))（$(Format-Duration ($finished[$name] - $started[$name]))）"
     }
-    $pickLines = @(New-PickNotificationLines -BgiProcessId $roundProcessId -StartedGroups $started -FinishedGroups $finished -EndAt $taskEndAt)
-    Send-BatchNotification ((@("$prefix｜$result", "开始：$($startAt.ToString('yyyy-MM-dd HH:mm:ss'))", "结束：$($taskEndAt.ToString('yyyy-MM-dd HH:mm:ss'))", "耗时：$duration，共 $($finished.Count) 组") + @($details) + $pickLines) -join [Environment]::NewLine)
+    $statistics = $null
+    $notificationOk = $false
+    $pickLines = @(New-PickNotificationLines -BgiProcessId $roundProcessId -StartedGroups $started -FinishedGroups $finished -EndAt $taskEndAt -Statistics ([ref]$statistics))
+    Send-BatchNotification ((@("$prefix｜$result", "开始：$($startAt.ToString('yyyy-MM-dd HH:mm:ss'))", "结束：$($taskEndAt.ToString('yyyy-MM-dd HH:mm:ss'))", "耗时：$duration，共 $($finished.Count) 组") + @($details) + $pickLines) -join [Environment]::NewLine) -Succeeded ([ref]$notificationOk)
+    Close-Bgi $process
+    Write-RunLog 'BGI 已正常退出，批次日志完成。'
+    $outcome = if ($scriptErrors.Count -eq 0 -and $statistics -and $notificationOk) { 'success' } else { 'failed' }
+    Save-BgiBatchResult $outcome $startAt (Get-Date) $statistics
     if ($scriptErrors.Count -gt 0) { exit 1 }
 }
 catch {
@@ -309,8 +351,10 @@ catch {
     $endAt = if ($taskEndAt) { $taskEndAt } else { $failureAt }
     $incomplete = @($names | Where-Object { -not $finished.ContainsKey($_) })
     $detail = if ($incomplete.Count) { '未结束：' + ($incomplete -join ' → ') } else { "已结束 $($finished.Count)/$($names.Count) 组" }
-    $pickLines = @(New-PickNotificationLines -BgiProcessId $roundProcessId -StartedGroups $started -FinishedGroups $finished -EndAt $endAt)
+    $statistics = $null
+    $pickLines = @(New-PickNotificationLines -BgiProcessId $roundProcessId -StartedGroups $started -FinishedGroups $finished -EndAt $endAt -Statistics ([ref]$statistics))
     Send-BatchNotification ((@("$prefix｜调度异常", "开始：$($startAt.ToString('yyyy-MM-dd HH:mm:ss'))", "结束：$($endAt.ToString('yyyy-MM-dd HH:mm:ss'))", $detail, "原因：$reason") + $pickLines) -join [Environment]::NewLine)
+    Save-BgiBatchResult failed $startAt (Get-Date) $statistics
     exit 1
 }
 finally {
