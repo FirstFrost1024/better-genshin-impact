@@ -12,7 +12,9 @@ function Get-HomeAssistantConfiguration {
 function Invoke-BgiHomeAssistant($Config, [string]$Service, $Data) {
     $headers = @{ Authorization = 'Bearer ' + $Config.Token }
     $uri = $Config.Url + '/api/services/bgi_power/' + $Service + '?return_response'
-    $response = Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec 35 -MaximumRedirection 0 -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 15 -Compress)))
+    # Windows PowerShell 5.1 can decode JSON without an explicit charset as Latin-1.
+    $raw = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -Headers $headers -TimeoutSec 35 -MaximumRedirection 0 -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 15 -Compress)))
+    $response = [Text.Encoding]::UTF8.GetString($raw.RawContentStream.ToArray()) | ConvertFrom-Json
     if ($null -eq $response.service_response) { throw 'HA 未返回服务结果' }
     $response.service_response
 }
