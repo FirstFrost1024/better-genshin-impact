@@ -114,6 +114,6 @@ function Write-BgiProgress([string]$RunId, [string]$Status, [string]$Progress) {
         $path = Join-Path $PSScriptRoot ('progress-' + $RunId + '.json')
         $temp = $path + '.tmp'
         @{status=$Status;progress=$Progress} | ConvertTo-Json -Compress | Set-Content -LiteralPath $temp -Encoding UTF8
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temp,$path,$null) } else { [IO.File]::Move($temp,$path) }
+        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temp,$path,[NullString]::Value) } else { [IO.File]::Move($temp,$path) }
     } catch { Write-RunLog '进度快照写入失败。' }
 }

@@ -10,7 +10,7 @@ function Write-AgentLog([string]$Message) {
 function Save-AgentState($State) {
     $temp = $statePath + '.tmp'
     $State | ConvertTo-Json -Compress | Set-Content -LiteralPath $temp -Encoding UTF8
-    if (Test-Path -LiteralPath $statePath) { [IO.File]::Replace($temp,$statePath,$null) } else { [IO.File]::Move($temp,$statePath) }
+    if (Test-Path -LiteralPath $statePath) { [IO.File]::Replace($temp,$statePath,[NullString]::Value) } else { [IO.File]::Move($temp,$statePath) }
 }
 # 持久化领取记录先于启动；进程消失时上报失败，绝不重跑不确定的旧 ID。
 $state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{run_id='';status='idle';pid=0} }
