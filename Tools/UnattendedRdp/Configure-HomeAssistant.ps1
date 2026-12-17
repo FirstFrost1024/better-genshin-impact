@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 #requires -RunAsAdministrator
-param([Parameter(Mandatory)][uri]$Url, [switch]$AllowHttp, [switch]$EnableActions)
+param([Parameter(Mandatory)][uri]$Url, [switch]$AllowHttp, [switch]$EnableActions, [switch]$AllowControllerShutdown)
 $ErrorActionPreference='Stop'
 if ($Url.Scheme -ne 'https' -and -not ($AllowHttp -and $Url.Scheme -eq 'http')) { throw '请使用 HTTPS；可信隔离局域网才显式使用 -AllowHttp。' }
 if ($Url.UserInfo -or $Url.Query -or $Url.Fragment) { throw 'HA 地址不可包含凭据、查询或片段。' }
@@ -25,7 +25,7 @@ try {
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow')))
     }
     Set-Acl -LiteralPath $temporary -AclObject $acl
-    @{url=$Url.AbsoluteUri;token=[Convert]::ToBase64String($encrypted);simulate=(-not $EnableActions)} | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary -Encoding UTF8
+    @{url=$Url.AbsoluteUri;token=[Convert]::ToBase64String($encrypted);simulate=(-not $EnableActions);allow_controller_shutdown=[bool]$AllowControllerShutdown} | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary -Encoding UTF8
     Move-Item -LiteralPath $temporary -Destination $path -Force
     Set-Acl -LiteralPath $path -AclObject $acl
     Write-Output 'HA 配置已保存，默认模拟收尾。'

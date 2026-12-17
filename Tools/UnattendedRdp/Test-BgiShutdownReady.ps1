@@ -4,7 +4,11 @@ $ErrorActionPreference = 'Stop'
 try {
     . (Join-Path $PSScriptRoot 'BgiSessions.ps1')
     $sessions = @([BgiRdpSessions]::GetSessions())
-    if ($sessions.Count -gt 1 -or @($sessions | Where-Object { $_.Account -ine "$env:COMPUTERNAME\BGI" }).Count) { throw 'Other user session' }
+    $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'home-assistant.local.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $allowJerry = $config.allow_controller_shutdown -is [bool] -and $config.allow_controller_shutdown
+    $other = @($sessions | Where-Object { $_.Account -ine "$env:COMPUTERNAME\BGI" -and -not ($allowJerry -and $_.Account -ieq "$env:COMPUTERNAME\jerry") })
+    $activeWorkers = @($sessions | Where-Object { $_.Account -ieq "$env:COMPUTERNAME\BGI" -and $_.State -ne 4 })
+    if ($other.Count -or $activeWorkers.Count -gt 1) { throw 'Other user session' }
     if (@(Get-Process BetterGI -ErrorAction SilentlyContinue).Count) { throw 'BetterGI process running' }
     $active = @(Get-ScheduledTask -TaskName 'BetterGI-*' | Where-Object { $_.State -in 'Running','Queued' -and $_.TaskName -notin 'BetterGI-RDP-Connect','BetterGI-HA-Agent' })
     if ($active.Count -gt 1 -or @($active | Where-Object { $_.TaskName -notin 'BetterGI-每日早进行','BetterGI-每日晚进行' }).Count) { throw 'Pending scheduled task' }
